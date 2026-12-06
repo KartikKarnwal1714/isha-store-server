@@ -1,10 +1,67 @@
 const Order = require("../models/Order");
 const User = require("../models/User");
 const Notification = require("../models/Notification");
+const Product = require("../models/Product");
+
 
 exports.createOrder = async (req, res) => {
   try {
-    const order = await Order.create(req.body);
+    const orderData = { ...req.body };
+
+    // Calculate product weights using trusted database values
+    let totalWeight = 0;
+
+    const updatedProducts = await Promise.all(
+      orderData.products.map(async (item) => {
+        const product = await Product.findById(item.productId);
+
+        if (!product) {
+          throw new Error(`Product not found: ${item.productId}`);
+        }
+
+        // Find the selected colour and size variant
+        const selectedColor = product.colors.find(
+          (color) =>
+            color.colorName === item.color
+        );
+
+        if (!selectedColor) {
+          throw new Error(
+            `Selected colour not found for ${product.name}`
+          );
+        }
+
+        const selectedSize = selectedColor.sizes.find(
+          (size) =>
+            size.size === item.size
+        );
+
+        if (!selectedSize) {
+          throw new Error(
+            `Selected size not found for ${product.name}`
+          );
+        }
+
+        // Weight of one unit in grams
+        const unitWeight = Number(selectedSize.weight) || 0;
+
+        // Total weight for this product
+        const itemTotalWeight = unitWeight * Number(item.quantity);
+
+        totalWeight += itemTotalWeight;
+
+        return {
+          ...item,
+          weight: unitWeight,
+        };
+      })
+    );
+
+    // Save calculated weights in the order
+    orderData.products = updatedProducts;
+    orderData.totalWeight = totalWeight;
+
+    const order = await Order.create(orderData);
 
     if (order.customerId) {
       await User.findByIdAndUpdate(order.customerId, {
@@ -27,8 +84,9 @@ exports.createOrder = async (req, res) => {
       link: `/orders/${order._id}`,
     });
 
-    // Push it in real-time to any connected admin panels
+    // Push it in real-time to connected admin panels
     const io = req.app.get("io");
+
     if (io) {
       io.emit("newOrder", {
         notification,
@@ -46,10 +104,11 @@ exports.createOrder = async (req, res) => {
 
     res.status(500).json({
       success: false,
-      message: "Order creation failed",
+      message: error.message || "Order creation failed",
     });
   }
 };
+
 
 exports.getOrders = async (req, res) => {
   try {

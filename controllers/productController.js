@@ -312,6 +312,148 @@ const parseLowStockThreshold = (value) => {
     : 5;
 };
 
+// Categories where actual product weight and packed delivery
+// weight must be stored separately.
+const hasSeparateProductWeight = (category) => {
+  const value = String(category || "")
+    .trim()
+    .toLowerCase();
+
+  return (
+    value === "jewellery" ||
+    value.includes("cosmetic")
+  );
+};
+
+const parseWeight = (value) => {
+  if (
+    value === undefined ||
+    value === null ||
+    value === ""
+  ) {
+    return null;
+  }
+
+  const parsed = Number(value);
+
+  return Number.isFinite(parsed) && parsed >= 0
+    ? parsed
+    : null;
+};
+
+const normalizeSizeWeights = (
+  size,
+  category,
+  defaults = {}
+) => {
+  const separateWeight =
+    hasSeparateProductWeight(category);
+
+  let weight =
+    parseWeight(size.weight) ??
+    parseWeight(defaults.weight) ??
+    0;
+
+  const enteredDeliveryWeight =
+    parseWeight(size.deliveryWeight) ??
+    parseWeight(defaults.deliveryWeight);
+
+  if (
+    !separateWeight &&
+    weight <= 0 &&
+    enteredDeliveryWeight !== null &&
+    enteredDeliveryWeight !== undefined
+  ) {
+    weight = enteredDeliveryWeight;
+  }
+
+  return {
+    weight,
+    deliveryWeight: separateWeight
+      ? enteredDeliveryWeight ?? 0
+      : (
+          enteredDeliveryWeight !== null &&
+          enteredDeliveryWeight > 0
+        )
+          ? enteredDeliveryWeight
+          : weight,
+  };
+};
+
+const validateSizeWeights = (
+  size,
+  category,
+  productName = "Product"
+) => {
+  const weights = normalizeSizeWeights(
+    size,
+    category
+  );
+
+  if (
+    !Number.isFinite(weights.weight) ||
+    weights.weight <= 0
+  ) {
+    if (hasSeparateProductWeight(category)) {
+      const error = new Error(
+        `${productName}: Actual Product Weight must be greater than 0 for every size`
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const error = new Error(
+      `${productName}: Delivery Weight must be greater than 0 for every size`
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (
+    hasSeparateProductWeight(category) &&
+    (
+      !Number.isFinite(weights.deliveryWeight) ||
+      weights.deliveryWeight <= 0
+    )
+  ) {
+    const error = new Error(
+      `${productName}: Delivery Weight must be greater than 0 for every size`
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return weights;
+};
+
+const stripInternalWeightFields = (product) => {
+  if (!product) {
+    return product;
+  }
+
+  const plainProduct =
+    typeof product.toObject === "function"
+      ? product.toObject()
+      : JSON.parse(JSON.stringify(product));
+
+  if (Array.isArray(plainProduct.colors)) {
+    plainProduct.colors =
+      plainProduct.colors.map((color) => ({
+        ...color,
+        sizes: Array.isArray(color.sizes)
+          ? color.sizes.map((size) => {
+              const publicSize = { ...size };
+              delete publicSize.weight;
+              delete publicSize.deliveryWeight;
+              return publicSize;
+            })
+          : [],
+      }));
+  }
+
+  return plainProduct;
+};
+
 // ======================================================
 // CREATE PRODUCT
 // ======================================================
@@ -368,22 +510,39 @@ exports.createProduct = async (req, res) => {
             .filter(Boolean)
         : [];
 
-      const sizes = Array.isArray(color.sizes)
-        ? color.sizes.map((size) => ({
-            size: size.size,
-            stock: Number(size.stock || 0),
-            price: Number(
-              size.price || req.body.price || 0
-            ),
-            originalPrice: Number(
-              size.originalPrice ||
-                req.body.originalPrice ||
-                0
-            ),
-            sku: size.sku || "",
-            barcode: size.barcode || "",
-          }))
-        : [];
+const sizes = Array.isArray(color.sizes)
+  ? color.sizes.map((size) => {
+      const weights = validateSizeWeights(
+        size,
+        req.body.category,
+        String(req.body.name || "Product").trim()
+      );
+
+      return {
+        size: size.size,
+        stock: Number(size.stock || 0),
+
+        price: Number(
+          size.price || req.body.price || 0
+        ),
+
+        originalPrice: Number(
+          size.originalPrice ||
+            req.body.originalPrice ||
+            0
+        ),
+
+        // Actual product weight
+        weight: weights.weight,
+
+        // Packed delivery weight
+        deliveryWeight: weights.deliveryWeight,
+
+        sku: size.sku || "",
+        barcode: size.barcode || "",
+      };
+    })
+  : [];
 
       return {
         colorName: color.colorName || "Default",
@@ -411,6 +570,20 @@ exports.createProduct = async (req, res) => {
     }
 
     if (colors.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "At least one colour and size variant is required",
+      });
+    }
+
+    const hasSizeVariant = colors.some(
+      (color) =>
+        Array.isArray(color.sizes) &&
+        color.sizes.length > 0
+    );
+
+    if (!hasSizeVariant) {
       return res.status(400).json({
         success: false,
         message:
@@ -447,7 +620,7 @@ exports.createProduct = async (req, res) => {
   } catch (error) {
     console.error("Create product error:", error);
 
-    return res.status(500).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
       message: error.message || "Product creation failed",
     });
@@ -709,10 +882,14 @@ exports.getProducts = async (req, res) => {
         ? 0
         : Math.ceil(totalProducts / pageSize);
 
+    const responseProducts = isAdminRequest
+      ? products
+      : products.map(stripInternalWeightFields);
+
     return res.status(200).json({
       success: true,
-      count: products.length,
-      products,
+      count: responseProducts.length,
+      products: responseProducts,
 
       pagination: {
         currentPage,
@@ -777,9 +954,29 @@ exports.getProductById = async (req, res) => {
       });
     }
 
+    const previousCategory = product.category;
+
+    let isAdminRequest = false;
+    const authorizationHeader =
+      req.headers.authorization || "";
+
+    if (authorizationHeader.startsWith("Bearer ")) {
+      try {
+        const decoded = jwt.verify(
+          authorizationHeader.split(" ")[1],
+          process.env.JWT_SECRET
+        );
+        isAdminRequest = decoded?.role === "admin";
+      } catch {
+        isAdminRequest = false;
+      }
+    }
+
     return res.status(200).json({
       success: true,
-      product,
+      product: isAdminRequest
+        ? product
+        : stripInternalWeightFields(product),
     });
   } catch (error) {
     console.error("Get single product error:", error);
@@ -808,6 +1005,8 @@ exports.updateProduct = async (req, res) => {
       });
     }
 
+    const previousCategory = product.category;
+
     if (req.body.name !== undefined) {
       product.name = String(req.body.name).trim();
     }
@@ -820,6 +1019,28 @@ exports.updateProduct = async (req, res) => {
       product.category = String(
         req.body.category
       ).trim();
+
+      if (
+        product.category !== previousCategory &&
+        Array.isArray(product.colors)
+      ) {
+        product.colors.forEach((color) => {
+          if (!Array.isArray(color.sizes)) {
+            return;
+          }
+
+          color.sizes.forEach((size) => {
+            const weights = validateSizeWeights(
+              size,
+              product.category,
+              product.name
+            );
+            size.weight = weights.weight;
+            size.deliveryWeight =
+              weights.deliveryWeight;
+          });
+        });
+      }
     }
 
     if (req.body.subCategory !== undefined) {
@@ -1019,18 +1240,35 @@ exports.updateProduct = async (req, res) => {
             ...assignedImages,
             ...urlImages,
           ],
-          sizes: Array.isArray(color.sizes)
-            ? color.sizes.map((size) => ({
-                size: size.size,
-                stock: Number(size.stock || 0),
-                price: Number(size.price || 0),
-                originalPrice: Number(
-                  size.originalPrice || 0
-                ),
-                sku: size.sku || "",
-                barcode: size.barcode || "",
-              }))
-            : [],
+     sizes: Array.isArray(color.sizes)
+  ? color.sizes.map((size) => {
+           const weights = validateSizeWeights(
+             size,
+             product.category,
+             product.name
+           );
+
+      return {
+        size: size.size,
+        stock: Number(size.stock || 0),
+
+        price: Number(size.price || 0),
+
+        originalPrice: Number(
+          size.originalPrice || 0
+        ),
+
+        // Actual product weight
+        weight: weights.weight,
+
+        // Packed delivery weight
+        deliveryWeight: weights.deliveryWeight,
+
+        sku: size.sku || "",
+        barcode: size.barcode || "",
+      };
+    })
+  : [],
         };
       });
     }
@@ -1045,7 +1283,7 @@ exports.updateProduct = async (req, res) => {
   } catch (error) {
     console.error("Update product error:", error);
 
-    return res.status(500).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
       message: error.message || "Product update failed",
     });
@@ -1357,6 +1595,7 @@ exports.importProductsExcel = async (req, res) => {
     }
 
     const productsMap = {};
+    const weightValidationErrors = [];
 
     rows.forEach((row) => {
       // Normalize this row's headers first (trims spaces, lower-cases,
@@ -1486,6 +1725,61 @@ exports.importProductsExcel = async (req, res) => {
         getExcelValue(normalizedRow, ["barcode"])
       ).trim();
 
+      // Read product weight from Excel (grams)
+// Existing product weight
+const weightValue = getExcelValue(
+  normalizedRow,
+  [
+    "weight",
+    "product weight",
+    "actual weight",
+    "weight (g)",
+    "weight in grams",
+  ]
+);
+
+const weight =
+  weightValue === "" ||
+  weightValue === null ||
+  weightValue === undefined
+    ? 0
+    : Number(weightValue);
+
+// Separate packed delivery weight
+const deliveryWeightValue = getExcelValue(
+  normalizedRow,
+  [
+    "deliveryweight",
+    "delivery weight",
+    "delivery weight (g)",
+    "packed weight",
+    "box weight",
+  ]
+);
+
+const enteredDeliveryWeight =
+  deliveryWeightValue === "" ||
+  deliveryWeightValue === null ||
+  deliveryWeightValue === undefined
+    ? null
+    : Number(deliveryWeightValue);
+
+      let weights;
+
+      try {
+        weights = validateSizeWeights(
+          {
+            weight,
+            deliveryWeight: enteredDeliveryWeight,
+          },
+          category,
+          name
+        );
+      } catch (weightError) {
+        weightValidationErrors.push(weightError.message);
+        return;
+      }
+
       if (
         !name ||
         !brand ||
@@ -1543,25 +1837,43 @@ exports.importProductsExcel = async (req, res) => {
       }
 
       color.sizes.push({
-        size,
-        stock:
-          Number.isFinite(stock) && stock >= 0
-            ? stock
-            : 0,
-        price:
-          Number.isFinite(sizePrice) &&
-          sizePrice >= 0
-            ? sizePrice
-            : price,
-        originalPrice:
-          Number.isFinite(sizeOriginalPrice) &&
-          sizeOriginalPrice >= 0
-            ? sizeOriginalPrice
-            : originalPrice,
-        sku,
-        barcode,
-      });
+  size,
+
+  stock:
+    Number.isFinite(stock) && stock >= 0
+      ? stock
+      : 0,
+
+  price:
+    Number.isFinite(sizePrice) &&
+    sizePrice >= 0
+      ? sizePrice
+      : price,
+
+  originalPrice:
+    Number.isFinite(sizeOriginalPrice) &&
+    sizeOriginalPrice >= 0
+      ? sizeOriginalPrice
+      : originalPrice,
+
+  // Actual product weight
+  weight:
+    weights.weight,
+
+  // Delivery weight
+  deliveryWeight: weights.deliveryWeight,
+
+  sku,
+  barcode,
+});
     });
+
+    if (weightValidationErrors.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: weightValidationErrors[0],
+      });
+    }
 
     const products = Object.values(productsMap);
 
@@ -2817,7 +3129,7 @@ exports.getFrequentlyBoughtTogether = async (req, res) => {
         success: true,
         basedOnOrders: true,
         count: result.length,
-        products: result,
+        products: result.map(stripInternalWeightFields),
       });
     }
 
@@ -2877,7 +3189,7 @@ exports.getFrequentlyBoughtTogether = async (req, res) => {
       success: true,
       basedOnOrders: false,
       count: fallbackProducts.length,
-      products: fallbackProducts,
+      products: fallbackProducts.map(stripInternalWeightFields),
     });
   } catch (error) {
     console.error(

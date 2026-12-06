@@ -1,3 +1,4 @@
+
 const mongoose = require("mongoose");
 
 // ======================================================
@@ -15,6 +16,12 @@ const orderProductSchema = new mongoose.Schema(
     name: {
       type: String,
       required: true,
+      trim: true,
+    },
+
+    category: {
+      type: String,
+      default: "",
       trim: true,
     },
 
@@ -39,6 +46,21 @@ const orderProductSchema = new mongoose.Schema(
       type: Number,
       required: true,
       min: 1,
+    },
+
+    // Actual product weight in grams
+    // Mainly used for Jewellery and Cosmetics
+    weight: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    // Packed weight used for courier/delivery calculations
+    deliveryWeight: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
 
     size: {
@@ -152,6 +174,10 @@ const orderSchema = new mongoose.Schema(
       },
     },
 
+    // ==================================================
+    // ORDER PRODUCTS
+    // ==================================================
+
     products: {
       type: [orderProductSchema],
       required: true,
@@ -161,6 +187,15 @@ const orderSchema = new mongoose.Schema(
         },
         message: "Order must contain at least one product",
       },
+    },
+
+    // Total delivery/shipment weight of all products in grams
+    // Should be calculated as:
+    // Sum of (deliveryWeight * quantity)
+    totalWeight: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
 
     subtotal: {
@@ -199,6 +234,10 @@ const orderSchema = new mongoose.Schema(
       min: 0,
     },
 
+    // ==================================================
+    // PAYMENT
+    // ==================================================
+
     paymentMethod: {
       type: String,
       enum: ["COD", "Online"],
@@ -217,32 +256,34 @@ const orderSchema = new mongoose.Schema(
       default: "Pending",
     },
 
+    // ==================================================
+    // ORDER STATUS
+    // ==================================================
+
     orderStatus: {
       type: String,
-
       enum: [
-  "Pending",
-  "Confirmed",
-  "Processing",
-  "Packed",
-  "Shipped",
-  "Out for Delivery",
-  "Delivered",
-  "Cancelled",
+        "Pending",
+        "Confirmed",
+        "Processing",
+        "Packed",
+        "Shipped",
+        "Out for Delivery",
+        "Delivered",
+        "Cancelled",
 
-  "Return Requested",
-  "Return Approved",
-  "Return Rejected",
-  "Returned",
+        "Return Requested",
+        "Return Approved",
+        "Return Rejected",
+        "Returned",
 
-  "Exchange Requested",
-  "Exchange Approved",
-  "Exchange Rejected",
-  "Exchange Product Received",
-  "Exchange Shipped",
-  "Exchange Delivered",
-],
-
+        "Exchange Requested",
+        "Exchange Approved",
+        "Exchange Rejected",
+        "Exchange Product Received",
+        "Exchange Shipped",
+        "Exchange Delivered",
+      ],
       default: "Pending",
       index: true,
     },
@@ -337,70 +378,70 @@ const orderSchema = new mongoose.Schema(
     },
 
     deliveredAt: {
-  type: Date,
-  default: null,
-},
+      type: Date,
+      default: null,
+    },
 
-// ==========================================
-// DELIVERY OTP
-// ==========================================
+    // ==================================================
+    // DELIVERY OTP
+    // ==================================================
 
-deliveryOtp: {
-  type: String,
-  default: "",
-},
+    deliveryOtp: {
+      type: String,
+      default: "",
+    },
 
-deliveryOtpGeneratedAt: {
-  type: Date,
-  default: null,
-},
+    deliveryOtpGeneratedAt: {
+      type: Date,
+      default: null,
+    },
 
-deliveryOtpVerified: {
-  type: Boolean,
-  default: false,
-},
+    deliveryOtpVerified: {
+      type: Boolean,
+      default: false,
+    },
 
-deliveryOtpVerifiedAt: {
-  type: Date,
-  default: null,
-},
+    deliveryOtpVerifiedAt: {
+      type: Date,
+      default: null,
+    },
 
-// ==================================================
-// SHIPPING DETAILS
-// ==================================================
+    // ==================================================
+    // SHIPPING DETAILS
+    // ==================================================
 
-courierCompany: {
-  type: String,
-  default: "",
-  trim: true,
-},
+    courierCompany: {
+      type: String,
+      default: "",
+      trim: true,
+    },
 
-trackingNumber: {
-  type: String,
-  default: "",
-  trim: true,
-},
+    trackingNumber: {
+      type: String,
+      default: "",
+      trim: true,
+    },
 
-trackingUrl: {
-  type: String,
-  default: "",
-  trim: true,
-},
+    trackingUrl: {
+      type: String,
+      default: "",
+      trim: true,
+    },
 
-shippedAt: {
-  type: Date,
-  default: null,
-},
+    shippedAt: {
+      type: Date,
+      default: null,
+    },
 
-estimatedDelivery: {
-  type: Date,
-  default: null,
-},
+    estimatedDelivery: {
+      type: Date,
+      default: null,
+    },
 
-isRead: {
-  type: Boolean,
-  default: false,
-},
+    isRead: {
+      type: Boolean,
+      default: false,
+    },
 
     // ==================================================
     // EXCHANGE
@@ -468,7 +509,6 @@ isRead: {
       default: "",
       trim: true,
     },
-
   },
   {
     timestamps: true,
@@ -489,5 +529,9 @@ orderSchema.pre("save", function () {
     });
   }
 });
+
+// ======================================================
+// EXPORT MODEL
+// ======================================================
 
 module.exports = mongoose.model("Order", orderSchema);

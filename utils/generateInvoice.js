@@ -1,3 +1,4 @@
+
 const PDFDocument = require("pdfkit");
 
 // ======================================================
@@ -5,41 +6,42 @@ const PDFDocument = require("pdfkit");
 // ======================================================
 
 const formatCurrency = (value) => {
-  return `Rs. ${Number(value || 0).toLocaleString(
-    "en-IN",
-    {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }
-  )}`;
+  return `Rs. ${Number(value || 0).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 };
 
 const formatDate = (value) => {
-  if (!value) {
-    return "N/A";
+  if (!value) return "N/A";
+
+  return new Date(value).toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+};
+
+const formatWeight = (value) => {
+  const grams = Number(value || 0);
+
+  if (!Number.isFinite(grams) || grams <= 0) {
+    return "Not recorded";
   }
 
-  return new Date(value).toLocaleDateString(
-    "en-IN",
-    {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-    }
-  );
+  if (grams >= 1000) {
+    return `${(grams / 1000).toFixed(2)} kg (${grams} g)`;
+  }
+
+  return `${grams} g`;
 };
 
 const getShortOrderId = (orderId) => {
-  return String(orderId || "")
-    .slice(-8)
-    .toUpperCase();
+  return String(orderId || "").slice(-8).toUpperCase();
 };
 
 const safeText = (value, fallback = "-") => {
-  const cleanedValue = String(
-    value ?? ""
-  ).trim();
-
+  const cleanedValue = String(value ?? "").trim();
   return cleanedValue || fallback;
 };
 
@@ -57,18 +59,11 @@ const drawHorizontalLine = (
     .stroke();
 };
 
-const checkPageSpace = (
-  document,
-  requiredHeight = 80
-) => {
+const checkPageSpace = (document, requiredHeight = 80) => {
   const bottomLimit =
-    document.page.height -
-    document.page.margins.bottom;
+    document.page.height - document.page.margins.bottom;
 
-  if (
-    document.y + requiredHeight >
-    bottomLimit
-  ) {
+  if (document.y + requiredHeight > bottomLimit) {
     document.addPage();
     return true;
   }
@@ -77,13 +72,76 @@ const checkPageSpace = (
 };
 
 // ======================================================
+// CATEGORY AND WEIGHT HELPERS
+// ======================================================
+
+const hasSeparateProductAndDeliveryWeight = (category) => {
+  const normalizedCategory = String(category || "")
+    .trim()
+    .toLowerCase();
+
+  return (
+    normalizedCategory === "jewellery" ||
+    normalizedCategory.includes("cosmetic")
+  );
+};
+
+// Actual product weight.
+// For separate-weight categories, this is the physical product weight.
+// For other categories, weight represents the single delivery weight.
+const getActualProductWeight = (item) => {
+  return Number(item.weight || 0);
+};
+
+// Delivery weight.
+// Separate-weight categories must have their own deliveryWeight.
+// Other categories use weight as their delivery weight.
+const getDeliveryWeight = (item) => {
+  const separateWeights =
+    hasSeparateProductAndDeliveryWeight(item.category);
+
+  const storedDeliveryWeight = Number(item.deliveryWeight || 0);
+
+  if (storedDeliveryWeight > 0) {
+    return storedDeliveryWeight;
+  }
+
+  // Older non-jewellery/cosmetics records stored delivery weight in `weight`.
+  // Keep jewellery/cosmetics strict because their two weights are distinct.
+  return separateWeights ? 0 : Number(item.weight || 0);
+};
+
+const getTotalProductWeight = (item) => {
+  return (
+    getActualProductWeight(item) *
+    Number(item.quantity || 1)
+  );
+};
+
+const getTotalDeliveryWeight = (item) => {
+  return (
+    getDeliveryWeight(item) *
+    Number(item.quantity || 1)
+  );
+};
+
+const getTotalShipmentWeight = (order, products) => {
+  const calculatedWeight = products.reduce((total, item) => {
+    return total + getTotalDeliveryWeight(item);
+  }, 0);
+
+  const savedWeight = Number(order.totalWeight || 0);
+
+  return Number.isFinite(savedWeight) && savedWeight > 0
+    ? savedWeight
+    : calculatedWeight;
+};
+
+// ======================================================
 // TABLE HEADER
 // ======================================================
 
-const drawProductTableHeader = (
-  document,
-  y
-) => {
+const drawProductTableHeader = (document, y) => {
   const columns = {
     product: 50,
     details: 255,
@@ -92,66 +150,37 @@ const drawProductTableHeader = (
     amount: 485,
   };
 
-  document
-    .rect(50, y, 495, 28)
-    .fill("#111827");
+  document.rect(50, y, 495, 28).fill("#111827");
 
   document
     .fillColor("#ffffff")
     .font("Helvetica-Bold")
     .fontSize(9);
 
-  document.text(
-    "Product",
-    columns.product + 5,
-    y + 9,
-    {
-      width: 190,
-    }
-  );
+  document.text("Product", columns.product + 5, y + 9, {
+    width: 190,
+  });
 
-  document.text(
-    "Variant",
-    columns.details,
-    y + 9,
-    {
-      width: 100,
-    }
-  );
+  document.text("Variant", columns.details, y + 9, {
+    width: 100,
+  });
 
-  document.text(
-    "Qty",
-    columns.quantity,
-    y + 9,
-    {
-      width: 40,
-      align: "center",
-    }
-  );
+  document.text("Qty", columns.quantity, y + 9, {
+    width: 40,
+    align: "center",
+  });
 
-  document.text(
-    "Price",
-    columns.price,
-    y + 9,
-    {
-      width: 65,
-      align: "right",
-    }
-  );
+  document.text("Price", columns.price, y + 9, {
+    width: 65,
+    align: "right",
+  });
 
-  document.text(
-    "Amount",
-    columns.amount,
-    y + 9,
-    {
-      width: 55,
-      align: "right",
-    }
-  );
+  document.text("Amount", columns.amount, y + 9, {
+    width: 55,
+    align: "right",
+  });
 
-  document
-    .fillColor("#111827")
-    .font("Helvetica");
+  document.fillColor("#111827").font("Helvetica");
 
   return y + 28;
 };
@@ -164,22 +193,17 @@ const drawProductRow = (
   document,
   item,
   y,
-  rowIndex
+  rowIndex,
+  includeWeight = false
 ) => {
-  const quantity = Number(
-    item.quantity || 1
-  );
-
+  const quantity = Number(item.quantity || 1);
   const price = Number(item.price || 0);
-
   const amount = price * quantity;
 
-  const rowHeight = 48;
+  const rowHeight = includeWeight ? 112 : 48;
 
   if (rowIndex % 2 === 0) {
-    document
-      .rect(50, y, 495, rowHeight)
-      .fill("#f9fafb");
+    document.rect(50, y, 495, rowHeight).fill("#f9fafb");
   }
 
   document
@@ -187,73 +211,84 @@ const drawProductRow = (
     .font("Helvetica")
     .fontSize(9);
 
-  document.text(
-    safeText(item.name, "Product"),
-    55,
-    y + 8,
-    {
-      width: 190,
-      height: 34,
-      ellipsis: true,
-    }
-  );
+  document.text(safeText(item.name, "Product"), 55, y + 8, {
+    width: 190,
+    height: rowHeight - 12,
+    ellipsis: true,
+  });
 
-  const variantText = [
-    item.size
-      ? `Size: ${item.size}`
-      : "",
-    item.color
-      ? `Color: ${item.color}`
-      : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const variantLines = [
+    item.size ? `Size: ${item.size}` : "",
+    item.color ? `Color: ${item.color}` : "",
+  ];
 
-  document.text(
-    variantText || "-",
-    255,
-    y + 8,
-    {
-      width: 100,
-      height: 34,
-      ellipsis: true,
-    }
-  );
+  if (includeWeight) {
+    const separateWeights =
+      hasSeparateProductAndDeliveryWeight(item.category);
 
-  document.text(
-    String(quantity),
-    365,
-    y + 15,
-    {
-      width: 40,
-      align: "center",
-    }
-  );
+    const unitWeight = getActualProductWeight(item);
+    const unitDeliveryWeight = getDeliveryWeight(item);
 
-  document.text(
-    formatCurrency(price),
-    410,
-    y + 15,
-    {
-      width: 70,
-      align: "right",
+    if (separateWeights) {
+      variantLines.push(
+        `Product Weight: ${formatWeight(unitWeight)}`
+      );
+
+      variantLines.push(
+        `Total Product Weight: ${formatWeight(
+          getTotalProductWeight(item)
+        )}`
+      );
     }
-  );
+
+    variantLines.push(
+      `Delivery Weight: ${formatWeight(unitDeliveryWeight)}`
+    );
+
+    variantLines.push(
+      `Total Delivery Weight: ${formatWeight(
+        getTotalDeliveryWeight(item)
+      )}`
+    );
+  }
 
   document
-    .font("Helvetica-Bold")
+    .font("Helvetica")
+    .fontSize(includeWeight ? 7.5 : 9)
     .text(
-      formatCurrency(amount),
-      480,
-      y + 15,
+      variantLines.filter(Boolean).join("\n") || "-",
+      255,
+      y + 8,
       {
-        width: 60,
-        align: "right",
+        width: 100,
+        height: rowHeight - 12,
+        lineGap: 2,
       }
     );
 
   document
+    .font("Helvetica")
+    .fontSize(9)
+    .text(String(quantity), 365, y + 15, {
+      width: 40,
+      align: "center",
+    });
+
+  document.text(formatCurrency(price), 410, y + 15, {
+    width: 70,
+    align: "right",
+  });
+
+  document
+    .font("Helvetica-Bold")
+    .text(formatCurrency(amount), 480, y + 15, {
+      width: 60,
+      align: "right",
+    });
+
+  document
     .strokeColor("#e5e7eb")
+    .lineWidth(1)
     .moveTo(50, y + rowHeight)
     .lineTo(545, y + rowHeight)
     .stroke();
@@ -284,11 +319,7 @@ const drawTotalRow = (
   const y = document.y;
 
   document
-    .font(
-      bold
-        ? "Helvetica-Bold"
-        : "Helvetica"
-    )
+    .font(bold ? "Helvetica-Bold" : "Helvetica")
     .fontSize(large ? 13 : 10)
     .fillColor("#111827");
 
@@ -300,15 +331,10 @@ const drawTotalRow = (
     ? `- ${formatCurrency(value)}`
     : formatCurrency(value);
 
-  document.text(
-    formattedValue,
-    450,
-    y,
-    {
-      width: 95,
-      align: "right",
-    }
-  );
+  document.text(formattedValue, 450, y, {
+    width: 95,
+    align: "right",
+  });
 
   document.moveDown(0.6);
 };
@@ -317,13 +343,10 @@ const drawTotalRow = (
 // GENERATE INVOICE
 // ======================================================
 
-const generateInvoice = (
-  order,
-  response
-) => {
-  const invoiceNumber = `INV-${getShortOrderId(
-    order._id
-  )}`;
+const generateInvoice = (order, response, options = {}) => {
+  const includeWeight = options.includeWeight === true;
+
+  const invoiceNumber = `INV-${getShortOrderId(order._id)}`;
 
   const document = new PDFDocument({
     size: "A4",
@@ -341,10 +364,7 @@ const generateInvoice = (
     },
   });
 
-  response.setHeader(
-    "Content-Type",
-    "application/pdf"
-  );
+  response.setHeader("Content-Type", "application/pdf");
 
   response.setHeader(
     "Content-Disposition",
@@ -352,6 +372,10 @@ const generateInvoice = (
   );
 
   document.pipe(response);
+
+  const products = Array.isArray(order.products)
+    ? order.products
+    : [];
 
   // ====================================================
   // HEADER
@@ -386,37 +410,18 @@ const generateInvoice = (
     .font("Helvetica")
     .fontSize(9)
     .fillColor("#4b5563")
-    .text(
-      `Invoice: ${invoiceNumber}`,
-      360,
-      76,
-      {
-        width: 185,
-        align: "right",
-      }
-    )
-    .text(
-      `Order: #${getShortOrderId(
-        order._id
-      )}`,
-      360,
-      90,
-      {
-        width: 185,
-        align: "right",
-      }
-    )
-    .text(
-      `Date: ${formatDate(
-        order.createdAt
-      )}`,
-      360,
-      104,
-      {
-        width: 185,
-        align: "right",
-      }
-    );
+    .text(`Invoice: ${invoiceNumber}`, 360, 76, {
+      width: 185,
+      align: "right",
+    })
+    .text(`Order: #${getShortOrderId(order._id)}`, 360, 90, {
+      width: 185,
+      align: "right",
+    })
+    .text(`Date: ${formatDate(order.createdAt)}`, 360, 104, {
+      width: 185,
+      align: "right",
+    });
 
   drawHorizontalLine(document, 130);
 
@@ -434,33 +439,15 @@ const generateInvoice = (
     .font("Helvetica")
     .fontSize(9)
     .fillColor("#374151")
-    .text(
-      safeText(order.customerName),
-      50,
-      170,
-      {
-        width: 210,
-      }
-    )
-    .text(
-      safeText(
-        order.customerPhone ||
-          order.phone
-      ),
-      50,
-      185,
-      {
-        width: 210,
-      }
-    )
-    .text(
-      safeText(order.email),
-      50,
-      200,
-      {
-        width: 210,
-      }
-    );
+    .text(safeText(order.customerName), 50, 170, {
+      width: 210,
+    })
+    .text(safeText(order.customerPhone || order.phone), 50, 185, {
+      width: 210,
+    })
+    .text(safeText(order.email), 50, 200, {
+      width: 210,
+    });
 
   document
     .font("Helvetica-Bold")
@@ -472,10 +459,7 @@ const generateInvoice = (
     order.address?.house,
     order.address?.area,
     order.address?.landmark,
-    [
-      order.address?.city,
-      order.address?.state,
-    ]
+    [order.address?.city, order.address?.state]
       .filter(Boolean)
       .join(", "),
     order.address?.pincode,
@@ -508,13 +492,7 @@ const generateInvoice = (
   // ====================================================
 
   document
-    .roundedRect(
-      50,
-      document.y,
-      495,
-      54,
-      6
-    )
+    .roundedRect(50, document.y, 495, 54, 6)
     .fill("#f3f4f6");
 
   const orderInfoY = document.y + 11;
@@ -523,63 +501,27 @@ const generateInvoice = (
     .fillColor("#6b7280")
     .font("Helvetica")
     .fontSize(8)
-    .text(
-      "ORDER STATUS",
-      65,
-      orderInfoY
-    )
-    .text(
-      "PAYMENT METHOD",
-      190,
-      orderInfoY
-    )
-    .text(
-      "PAYMENT STATUS",
-      330,
-      orderInfoY
-    )
-    .text(
-      "COUPON",
-      460,
-      orderInfoY
-    );
+    .text("ORDER STATUS", 65, orderInfoY)
+    .text("PAYMENT METHOD", 190, orderInfoY)
+    .text("PAYMENT STATUS", 330, orderInfoY)
+    .text("COUPON", 460, orderInfoY);
 
   document
     .fillColor("#111827")
     .font("Helvetica-Bold")
     .fontSize(9)
-    .text(
-      safeText(order.orderStatus),
-      65,
-      orderInfoY + 18,
-      {
-        width: 110,
-      }
-    )
-    .text(
-      safeText(order.paymentMethod),
-      190,
-      orderInfoY + 18,
-      {
-        width: 120,
-      }
-    )
-    .text(
-      safeText(order.paymentStatus),
-      330,
-      orderInfoY + 18,
-      {
-        width: 115,
-      }
-    )
-    .text(
-      safeText(order.couponCode),
-      460,
-      orderInfoY + 18,
-      {
-        width: 70,
-      }
-    );
+    .text(safeText(order.orderStatus), 65, orderInfoY + 18, {
+      width: 110,
+    })
+    .text(safeText(order.paymentMethod), 190, orderInfoY + 18, {
+      width: 120,
+    })
+    .text(safeText(order.paymentStatus), 330, orderInfoY + 18, {
+      width: 115,
+    })
+    .text(safeText(order.couponCode), 460, orderInfoY + 18, {
+      width: 70,
+    });
 
   document.y += 74;
 
@@ -587,87 +529,79 @@ const generateInvoice = (
   // PRODUCTS TABLE
   // ====================================================
 
-  let currentY = drawProductTableHeader(
-    document,
-    document.y
-  );
-
-  const products = Array.isArray(
-    order.products
-  )
-    ? order.products
-    : [];
+  let currentY = drawProductTableHeader(document, document.y);
 
   products.forEach((item, index) => {
+    const rowHeight = includeWeight ? 112 : 48;
+
     const bottomLimit =
       document.page.height -
       document.page.margins.bottom -
       100;
 
-    if (
-      currentY + 48 >
-      bottomLimit
-    ) {
+    if (currentY + rowHeight > bottomLimit) {
       document.addPage();
 
       document
         .font("Helvetica-Bold")
         .fontSize(15)
         .fillColor("#111827")
-        .text(
-          `Invoice ${invoiceNumber}`,
-          50,
-          45
-        );
+        .text(`Invoice ${invoiceNumber}`, 50, 45);
 
-      currentY =
-        drawProductTableHeader(
-          document,
-          75
-        );
+      currentY = drawProductTableHeader(document, 75);
     }
 
     currentY = drawProductRow(
       document,
       item,
       currentY,
-      index
+      index,
+      includeWeight
     );
   });
 
   document.y = currentY + 25;
 
   // ====================================================
+  // TOTAL SHIPMENT WEIGHT
+  // ADMIN INVOICE ONLY
+  // ====================================================
+
+  if (includeWeight) {
+    const totalShipmentWeight =
+      getTotalShipmentWeight(order, products);
+
+    checkPageSpace(document, 40);
+
+    document
+      .font("Helvetica-Bold")
+      .fontSize(10)
+      .fillColor("#111827")
+      .text(
+        `Total Shipment Weight: ${formatWeight(totalShipmentWeight)}`,
+        300,
+        document.y,
+        {
+          width: 245,
+          align: "right",
+        }
+      );
+
+    document.moveDown(2);
+  }
+
+  // ====================================================
   // TOTALS
   // ====================================================
 
-  drawTotalRow(
-    document,
-    "Subtotal",
-    order.subtotal
-  );
-
-  drawTotalRow(
-    document,
-    "Shipping",
-    order.shipping
-  );
-
-  drawTotalRow(
-    document,
-    "Tax",
-    order.tax
-  );
+  drawTotalRow(document, "Subtotal", order.subtotal);
+  drawTotalRow(document, "Shipping", order.shipping);
+  drawTotalRow(document, "Tax", order.tax);
 
   if (Number(order.discount || 0) > 0) {
-    drawTotalRow(
-      document,
-      "Discount",
-      order.discount,
-      {
-        negative: true,
-      }
-    );
+    drawTotalRow(document, "Discount", order.discount, {
+      negative: true,
+    });
   }
 
   checkPageSpace(document, 55);
@@ -681,15 +615,10 @@ const generateInvoice = (
 
   document.moveDown(0.8);
 
-  drawTotalRow(
-    document,
-    "Grand Total",
-    order.total,
-    {
-      bold: true,
-      large: true,
-    }
-  );
+  drawTotalRow(document, "Grand Total", order.total, {
+    bold: true,
+    large: true,
+  });
 
   // ====================================================
   // FOOTER
@@ -731,13 +660,11 @@ const generateInvoice = (
   // PAGE NUMBERS
   // ====================================================
 
-  const pageRange =
-    document.bufferedPageRange();
+  const pageRange = document.bufferedPageRange();
 
   for (
     let pageIndex = pageRange.start;
-    pageIndex <
-    pageRange.start + pageRange.count;
+    pageIndex < pageRange.start + pageRange.count;
     pageIndex += 1
   ) {
     document.switchToPage(pageIndex);
@@ -747,9 +674,7 @@ const generateInvoice = (
       .fontSize(8)
       .fillColor("#9ca3af")
       .text(
-        `Page ${
-          pageIndex + 1
-        } of ${pageRange.count}`,
+        `Page ${pageIndex + 1} of ${pageRange.count}`,
         50,
         document.page.height - 30,
         {
